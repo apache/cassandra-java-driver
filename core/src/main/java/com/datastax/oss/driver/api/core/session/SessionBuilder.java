@@ -688,12 +688,19 @@ public abstract class SessionBuilder<SelfT extends SessionBuilder, SessionT> {
    *
    * <p>For more information, please refer to the DataStax Astra documentation.
    *
+   * <p>For security reasons, only the {@code https}, {@code file} and {@code jar} schemes are
+   * accepted, since the bundle contains the client keystore, the truststore and the address of the
+   * cloud metadata service, and must not be fetched over an unauthenticated channel.
+   *
    * @param cloudConfigUrl URL to the secure connect bundle zip file.
+   * @throws IllegalArgumentException if the URL scheme is not {@code https}, {@code file} or {@code
+   *     jar}.
    * @see #withCloudSecureConnectBundle(Path)
    * @see #withCloudSecureConnectBundle(InputStream)
    */
   @NonNull
   public SelfT withCloudSecureConnectBundle(@NonNull URL cloudConfigUrl) {
+    CloudConfigFactory.checkBundleUrl(cloudConfigUrl);
     this.cloudConfigInputStream = cloudConfigUrl::openStream;
     return self;
   }
@@ -952,18 +959,23 @@ public abstract class SessionBuilder<SelfT extends SessionBuilder, SessionT> {
    * @param configUrl url to config secure bundle
    * @return URL with file protocol if there was not explicit protocol provided in the configUrl
    *     setting
+   * @throws IllegalArgumentException if the resulting URL does not use a scheme that is allowed for
+   *     secure connect bundles (see {@link CloudConfigFactory#checkBundleUrl(URL)})
    */
   private URL getURL(String configUrl) throws MalformedURLException {
+    URL url;
     try {
-      return new URL(configUrl);
+      url = new URL(configUrl);
     } catch (MalformedURLException e1) {
       try {
-        return Paths.get(configUrl).toAbsolutePath().normalize().toUri().toURL();
+        url = Paths.get(configUrl).toAbsolutePath().normalize().toUri().toURL();
       } catch (MalformedURLException e2) {
         e2.addSuppressed(e1);
         throw e2;
       }
     }
+    CloudConfigFactory.checkBundleUrl(url);
+    return url;
   }
 
   /**
