@@ -83,6 +83,11 @@ Note the following:
   settings in the driver configuration (`advanced.ssl-engine-factory`) will be ignored;
 * the secure connect bundle contains all of the necessary contact information. Specifying contact
   points manually is not allowed, and will result in an error;
+* the secure connect bundle holds the client keystore, the truststore and the address of the cloud
+  metadata service, so the driver refuses to fetch it over an unauthenticated channel. When the
+  bundle is given as a URL (`withCloudSecureConnectBundle(URL)` or the
+  `basic.cloud.secure-connect-bundle` option), only the `https`, `file` and `jar` schemes are
+  accepted, and anything else (such as plain `http://`) fails with an `IllegalArgumentException`;
 * if the driver configuration does not specify an explicit consistency level, it will default to
   `LOCAL_QUORUM` (instead of `LOCAL_ONE` when connecting to a normal Cassandra database). 
 
@@ -98,7 +103,8 @@ datastax-java-driver {
     session-keyspace = keyspace_name
     cloud {
       # change this to match bundle's location; can be either a path on the local filesystem
-      # or a valid URL, e.g. http://acme.com/path/to/secure-connect-database_name.zip
+      # or a valid URL, e.g. https://acme.com/path/to/secure-connect-database_name.zip
+      # (only the https, file and jar schemes are accepted; plain http is rejected)
       secure-connect-bundle = /path/to/secure-connect-database_name.zip
     }
   }

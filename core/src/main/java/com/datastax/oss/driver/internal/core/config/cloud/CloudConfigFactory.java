@@ -43,7 +43,9 @@ import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -58,6 +60,10 @@ import org.slf4j.LoggerFactory;
 @ThreadSafe
 public class CloudConfigFactory {
   private static final Logger LOG = LoggerFactory.getLogger(CloudConfigFactory.class);
+
+  private static final List<String> ALLOWED_BUNDLE_URL_SCHEMES =
+      Collections.unmodifiableList(Arrays.asList("https", "file", "jar"));
+
   /**
    * Creates a {@link CloudConfig} with information fetched from the specified Cloud configuration
    * URL.
@@ -72,7 +78,68 @@ public class CloudConfigFactory {
   public CloudConfig createCloudConfig(@NonNull URL cloudConfigUrl)
       throws IOException, GeneralSecurityException {
     Objects.requireNonNull(cloudConfigUrl, "cloudConfigUrl cannot be null");
+    checkBundleUrl(cloudConfigUrl);
     return createCloudConfig(cloudConfigUrl.openStream());
+  }
+
+  /**
+   * Checks that a secure connect bundle can safely be fetched from the given URL.
+   *
+   * <p>The bundle contains the client keystore, the truststore and the address of the cloud
+   * metadata service, so whoever controls it controls who the driver trusts. It must therefore not
+   * travel over a channel that is neither encrypted nor authenticated. Only the {@code https},
+   * {@code file} and {@code jar} schemes are accepted (case-insensitively). A {@code jar:} URL is
+   * accepted only if the URL it wraps is itself acceptable, so that {@code jar:http://...} cannot
+   * be used to get around the check. A {@code file:} URL that names a remote host is rejected too
+   * (except on Windows, where it designates a UNC path), because outside Windows the JDK would
+   * silently fetch it over plain FTP.
+   *
+   * @param cloudConfigUrl the URL to check; cannot be null.
+   * @throws IllegalArgumentException if the URL must not be used to fetch a secure connect bundle.
+   */
+  public static void checkBundleUrl(@NonNull URL cloudConfigUrl) {
+    Objects.requireNonNull(cloudConfigUrl, "cloudConfigUrl cannot be null");
+    String scheme = cloudConfigUrl.getProtocol().toLowerCase(Locale.ROOT);
+    switch (scheme) {
+      case "https":
+        return;
+      case "file":
+        String host = cloudConfigUrl.getHost();
+        if (!host.isEmpty()
+            && !host.equalsIgnoreCase("localhost")
+            && !System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
+          throw new IllegalArgumentException(
+              "Refusing to load the secure connect bundle from a file: URL with a remote host. "
+                  + "Outside Windows, the JDK would fetch it over plain FTP, which is neither "
+                  + "encrypted nor authenticated. Use a local path or an https: URL instead.");
+        }
+        return;
+      case "jar":
+        // A jar: URL looks like jar:<inner URL>!/<entry>; check the inner URL as well.
+        String path = cloudConfigUrl.getPath();
+        int separator = path.lastIndexOf("!/");
+        try {
+          checkBundleUrl(new URL(separator < 0 ? path : path.substring(0, separator)));
+        } catch (MalformedURLException e) {
+          throw new IllegalArgumentException(
+              "Refusing to load the secure connect bundle from a jar: URL that wraps an "
+                  + "unsupported or malformed URL. Allowed schemes: "
+                  + ALLOWED_BUNDLE_URL_SCHEMES,
+              e);
+        }
+        return;
+      default:
+        // Only the scheme is reported: the rest of the URL might contain credentials or tokens.
+        throw new IllegalArgumentException(
+            String.format(
+                "Unsupported URL scheme '%s' for the secure connect bundle. The bundle holds the "
+                    + "client keystore, the truststore and the address of the cloud metadata "
+                    + "service, so it must not be fetched over a channel that is neither "
+                    + "encrypted nor authenticated: anyone able to tamper with it could "
+                    + "redirect the driver to a rogue server. Allowed schemes: %s. To load a "
+                    + "local file, use a file: URL, a Path or a plain file path.",
+                scheme, ALLOWED_BUNDLE_URL_SCHEMES));
+    }
   }
 
   /**
