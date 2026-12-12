@@ -32,17 +32,24 @@ import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CharsetEncoder;
 import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import net.jcip.annotations.ThreadSafe;
 
 @ThreadSafe
 public class StringCodec implements TypeCodec<String> {
 
   private final DataType cqlType;
+  private final Charset charset;
+  private final boolean isUtf8;
+  private final boolean isAscii;
   private final FastThreadLocal<CharsetEncoder> charsetEncoder;
   private final FastThreadLocal<CharsetDecoder> charsetDecoder;
 
   public StringCodec(@NonNull DataType cqlType, @NonNull Charset charset) {
     this.cqlType = cqlType;
+    this.charset = charset;
+    this.isUtf8 = charset.equals(StandardCharsets.UTF_8);
+    this.isAscii = charset.equals(StandardCharsets.US_ASCII);
     charsetEncoder =
         new FastThreadLocal<CharsetEncoder>() {
           @Override
@@ -93,11 +100,38 @@ public class StringCodec implements TypeCodec<String> {
     if (value == null) {
       return null;
     }
+    if (canEncodeWithoutReplacement(value)) {
+      // Fast path: String.getBytes is much cheaper than a CharsetEncoder (no thread-local lookup,
+      // no
+      // char by char encoding through a CharBuffer)
+      return ByteBuffer.wrap(value.getBytes(charset));
+    }
     try {
       return charsetEncoder.get().encode(CharBuffer.wrap(value));
     } catch (CharacterCodingException e) {
       throw new IllegalArgumentException(e);
     }
+  }
+
+  /**
+   * Whether {@link String#getBytes(Charset)} would encode the value without substituting any
+   * character: it replaces what the charset cannot encode with '?' instead of failing.
+   *
+   * <p>In UTF-8, only surrogates can be unencodable (when they are not paired). In US-ASCII, any
+   * character above 0x7F is. Values with such characters, or other charsets, go through the strict
+   * encoder, which rejects what it cannot encode.
+   */
+  private boolean canEncodeWithoutReplacement(String value) {
+    if (!isUtf8 && !isAscii) {
+      return false;
+    }
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (isUtf8 ? Character.isSurrogate(c) : c > 0x7F) {
+        return false;
+      }
+    }
+    return true;
   }
 
   @Nullable
