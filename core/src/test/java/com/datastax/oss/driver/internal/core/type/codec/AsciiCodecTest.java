@@ -38,6 +38,16 @@ public class AsciiCodecTest extends CodecTestBase<String> {
     encode("hëllo");
   }
 
+  @Test(expected = IllegalArgumentException.class)
+  public void should_fail_to_encode_non_ascii_after_ascii_prefix() {
+    encode("hello\u0080");
+  }
+
+  @Test
+  public void should_encode_highest_ascii_character() {
+    assertThat(encode("\u007f")).isEqualTo("0x7f");
+  }
+
   @Test
   public void should_decode() {
     assertThat(decode("0x68656c6c6f")).isEqualTo("hello");

@@ -37,6 +37,26 @@ public class TextCodecTest extends CodecTestBase<String> {
   }
 
   @Test
+  public void should_encode_non_ascii() {
+    assertThat(encode("h\u00e9llo")).isEqualTo("0x68c3a96c6c6f");
+  }
+
+  @Test
+  public void should_encode_surrogate_pair() {
+    assertThat(encode("\ud83d\ude00")).isEqualTo("0xf09f9880");
+  }
+
+  @Test(expected = IllegalArgumentException.class)
+  public void should_fail_to_encode_unpaired_high_surrogate() {
+    encode("a\ud83db");
+  }
+
+  @Test(expected = IllegalArgumentException.class)
+  public void should_fail_to_encode_unpaired_low_surrogate() {
+    encode("a\ude00b");
+  }
+
+  @Test
   public void should_decode() {
     assertThat(decode("0x68656c6c6f")).isEqualTo("hello");
     assertThat(decode("0x")).isEmpty();
