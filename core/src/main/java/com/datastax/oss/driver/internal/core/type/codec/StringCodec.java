@@ -37,12 +37,17 @@ import net.jcip.annotations.ThreadSafe;
 @ThreadSafe
 public class StringCodec implements TypeCodec<String> {
 
+  /** What {@link String#String(byte[], int, int, Charset)} substitutes for invalid input. */
+  private static final char REPLACEMENT_CHARACTER = '\uFFFD';
+
   private final DataType cqlType;
+  private final Charset charset;
   private final FastThreadLocal<CharsetEncoder> charsetEncoder;
   private final FastThreadLocal<CharsetDecoder> charsetDecoder;
 
   public StringCodec(@NonNull DataType cqlType, @NonNull Charset charset) {
     this.cqlType = cqlType;
+    this.charset = charset;
     charsetEncoder =
         new FastThreadLocal<CharsetEncoder>() {
           @Override
@@ -108,6 +113,18 @@ public class StringCodec implements TypeCodec<String> {
     } else if (bytes.remaining() == 0) {
       return "";
     } else {
+      if (bytes.hasArray()) {
+        // Fast path: the String constructor is much cheaper than a CharsetDecoder (no thread-local
+        // lookup, no buffer duplicate, no intermediate CharBuffer). But it replaces invalid input
+        // with U+FFFD instead of failing: fall back to the strict decoder when the result contains
+        // it, so that invalid input is still rejected.
+        String result =
+            new String(
+                bytes.array(), bytes.arrayOffset() + bytes.position(), bytes.remaining(), charset);
+        if (result.indexOf(REPLACEMENT_CHARACTER) < 0) {
+          return result;
+        }
+      }
       try {
         return charsetDecoder.get().decode(bytes.duplicate()).toString();
       } catch (CharacterCodingException e) {
