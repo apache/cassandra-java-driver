@@ -63,12 +63,15 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
 import net.jcip.annotations.NotThreadSafe;
 import org.slf4j.Logger;
@@ -688,12 +691,18 @@ public abstract class SessionBuilder<SelfT extends SessionBuilder, SessionT> {
    *
    * <p>For more information, please refer to the DataStax Astra documentation.
    *
+   * <p>Only {@code https}, {@code file} and {@code jar} URLs are accepted, because the bundle holds
+   * credentials and must not be fetched over an unauthenticated channel.
+   *
    * @param cloudConfigUrl URL to the secure connect bundle zip file.
+   * @throws IllegalArgumentException if the URL scheme is not {@code https}, {@code file} or {@code
+   *     jar}.
    * @see #withCloudSecureConnectBundle(Path)
    * @see #withCloudSecureConnectBundle(InputStream)
    */
   @NonNull
   public SelfT withCloudSecureConnectBundle(@NonNull URL cloudConfigUrl) {
+    CloudConfigFactory.checkBundleUrl(cloudConfigUrl);
     this.cloudConfigInputStream = cloudConfigUrl::openStream;
     return self;
   }
@@ -952,17 +961,46 @@ public abstract class SessionBuilder<SelfT extends SessionBuilder, SessionT> {
    * @param configUrl url to config secure bundle
    * @return URL with file protocol if there was not explicit protocol provided in the configUrl
    *     setting
+   * @throws IllegalArgumentException if the resulting URL does not use a scheme that is allowed for
+   *     secure connect bundles (see {@link CloudConfigFactory#checkBundleUrl(URL)})
    */
   private URL getURL(String configUrl) throws MalformedURLException {
+    URL url;
     try {
-      return new URL(configUrl);
+      url = new URL(configUrl);
     } catch (MalformedURLException e1) {
+      // The string could not be parsed as a URL. If it still names an explicit scheme, it is not a
+      // bare path: for example "s3://host/creds.zip" fails above because the JDK has no handler for
+      // "s3". Treating it as a local file would bypass the scheme check below, so reject it.
+      checkNoUnsupportedExplicitScheme(configUrl);
       try {
-        return Paths.get(configUrl).toAbsolutePath().normalize().toUri().toURL();
+        url = Paths.get(configUrl).toAbsolutePath().normalize().toUri().toURL();
       } catch (MalformedURLException e2) {
         e2.addSuppressed(e1);
         throw e2;
       }
+    }
+    CloudConfigFactory.checkBundleUrl(url);
+    return url;
+  }
+
+  /**
+   * Matches an explicit URL scheme at the start of a string, as defined by RFC 3986: a letter
+   * followed by letters, digits, '+', '-' or '.', then ':'.
+   */
+  private static final Pattern EXPLICIT_URL_SCHEME =
+      Pattern.compile("^([A-Za-z][A-Za-z0-9+.\\-]*):");
+
+  /**
+   * Rejects a secure connect bundle location that starts with an explicit URL scheme, unless the
+   * scheme is a single letter, which is treated as a Windows drive letter (for example {@code
+   * C:\bundles\creds.zip}).
+   */
+  private static void checkNoUnsupportedExplicitScheme(String configUrl) {
+    Matcher matcher = EXPLICIT_URL_SCHEME.matcher(configUrl);
+    if (matcher.find() && matcher.group(1).length() > 1) {
+      throw CloudConfigFactory.unsupportedBundleUrlScheme(
+          matcher.group(1).toLowerCase(Locale.ROOT));
     }
   }
 

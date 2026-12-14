@@ -21,7 +21,6 @@ import static com.datastax.oss.driver.Assertions.assertThat;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.any;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
-import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -53,6 +52,7 @@ import org.eclipse.jetty.server.SslConnectionFactory;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.mockito.junit.MockitoJUnitRunner;
 
@@ -74,6 +74,8 @@ public class CloudConfigFactoryTest {
               .trustStorePath(path("/config/cloud/trustStore.jks").toString())
               .trustStorePassword("fakePasswordForTests2"));
 
+  @Rule public TemporaryFolder temporaryFolder = new TemporaryFolder();
+
   public CloudConfigFactoryTest() throws URISyntaxException {}
 
   @Test
@@ -89,37 +91,85 @@ public class CloudConfigFactoryTest {
   }
 
   @Test
-  public void should_load_config_from_external_location() throws Exception {
-    // given
-    mockHttpSecureBundle(secureBundle());
-    mockProxyMetadataService(jsonMetadata());
-    // when
-    URL configFile = new URL("http", "localhost", wireMockRule.port(), BUNDLE_PATH);
+  public void should_reject_non_https_urls() throws Exception {
     CloudConfigFactory cloudConfigFactory = new CloudConfigFactory();
-    CloudConfig cloudConfig = cloudConfigFactory.createCloudConfig(configFile);
+    for (String url :
+        new String[] {
+          "http://localhost:1" + BUNDLE_PATH,
+          "HTTP://localhost:1" + BUNDLE_PATH,
+          "ftp://localhost:1" + BUNDLE_PATH,
+          "jar:http://localhost:1/bundles.jar!/creds.zip",
+          "jar:ftp://localhost:1/bundles.jar!/creds.zip",
+          "file://remote.example.com/creds.zip"
+        }) {
+      // when
+      Throwable t = catchThrowable(() -> cloudConfigFactory.createCloudConfig(new URL(url)));
+      // then
+      assertThat(t).as(url).isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  public void should_name_scheme_and_risk_but_not_leak_url_when_rejecting() throws Exception {
+    // when
+    Throwable t =
+        catchThrowable(
+            () ->
+                new CloudConfigFactory()
+                    .createCloudConfig(new URL("http://user:secret@localhost:1/creds.zip?t=abc")));
     // then
-    assertCloudConfig(cloudConfig);
+    assertThat(t)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("'http'")
+        .hasMessageContaining("https, file, jar")
+        .hasMessageContaining("encrypted")
+        .hasMessageNotContaining("secret")
+        .hasMessageNotContaining("t=abc");
+  }
+
+  @Test
+  public void should_accept_https_file_and_jar_urls() throws Exception {
+    // given
+    URL resource = getClass().getResource(BUNDLE_PATH);
+    String[] urls =
+        new String[] {
+          "https://localhost:1" + BUNDLE_PATH,
+          "HTTPS://localhost:1" + BUNDLE_PATH,
+          resource.toExternalForm(),
+          "FILE:///tmp/creds.zip",
+          "file://localhost/tmp/creds.zip",
+          "jar:" + resource.toExternalForm() + "!/config.json",
+          "jar:https://localhost:1/bundles.jar!/creds.zip",
+          "JAR:file:/tmp/bundles.jar!/creds.zip"
+        };
+    for (String url : urls) {
+      // when
+      Throwable t = catchThrowable(() -> CloudConfigFactory.checkBundleUrl(new URL(url)));
+      // then
+      assertThat(t).as(url).isNull();
+    }
   }
 
   @Test
   public void should_throw_when_bundle_not_found() throws Exception {
     // given
-    stubFor(any(urlEqualTo(BUNDLE_PATH)).willReturn(aResponse().withStatus(404)));
+    Path missingBundle = temporaryFolder.getRoot().toPath().resolve("missing.zip");
     // when
-    URL configFile = new URL("http", "localhost", wireMockRule.port(), BUNDLE_PATH);
+    URL configFile = missingBundle.toUri().toURL();
     CloudConfigFactory cloudConfigFactory = new CloudConfigFactory();
     Throwable t = catchThrowable(() -> cloudConfigFactory.createCloudConfig(configFile));
     assertThat(t)
         .isInstanceOf(FileNotFoundException.class)
-        .hasMessageContaining(configFile.toExternalForm());
+        .hasMessageContaining(missingBundle.toString());
   }
 
   @Test
   public void should_throw_when_bundle_not_readable() throws Exception {
     // given
-    mockHttpSecureBundle("not a zip file".getBytes(StandardCharsets.UTF_8));
+    Path invalidBundle = temporaryFolder.newFile("invalid.zip").toPath();
+    Files.write(invalidBundle, "not a zip file".getBytes(StandardCharsets.UTF_8));
     // when
-    URL configFile = new URL("http", "localhost", wireMockRule.port(), BUNDLE_PATH);
+    URL configFile = invalidBundle.toUri().toURL();
     CloudConfigFactory cloudConfigFactory = new CloudConfigFactory();
     Throwable t = catchThrowable(() -> cloudConfigFactory.createCloudConfig(configFile));
     assertThat(t)
@@ -130,10 +180,9 @@ public class CloudConfigFactoryTest {
   @Test
   public void should_throw_when_metadata_not_found() throws Exception {
     // given
-    mockHttpSecureBundle(secureBundle());
     stubFor(any(urlPathEqualTo("/metadata")).willReturn(aResponse().withStatus(404)));
     // when
-    URL configFile = new URL("http", "localhost", wireMockRule.port(), BUNDLE_PATH);
+    URL configFile = getClass().getResource(BUNDLE_PATH);
     CloudConfigFactory cloudConfigFactory = new CloudConfigFactory();
     Throwable t = catchThrowable(() -> cloudConfigFactory.createCloudConfig(configFile));
     assertThat(t).isInstanceOf(FileNotFoundException.class).hasMessageContaining("metadata");
@@ -142,23 +191,12 @@ public class CloudConfigFactoryTest {
   @Test
   public void should_throw_when_metadata_not_readable() throws Exception {
     // given
-    mockHttpSecureBundle(secureBundle());
     mockProxyMetadataService("not a valid json payload");
     // when
-    URL configFile = new URL("http", "localhost", wireMockRule.port(), BUNDLE_PATH);
+    URL configFile = getClass().getResource(BUNDLE_PATH);
     CloudConfigFactory cloudConfigFactory = new CloudConfigFactory();
     Throwable t = catchThrowable(() -> cloudConfigFactory.createCloudConfig(configFile));
     assertThat(t).isInstanceOf(JsonParseException.class).hasMessageContaining("Unrecognized token");
-  }
-
-  private void mockHttpSecureBundle(byte[] body) {
-    stubFor(
-        any(urlEqualTo(BUNDLE_PATH))
-            .willReturn(
-                aResponse()
-                    .withStatus(200)
-                    .withHeader("Content-Type", "application/octet-stream")
-                    .withBody(body)));
   }
 
   private void mockProxyMetadataService(String jsonMetadata) {
@@ -169,10 +207,6 @@ public class CloudConfigFactoryTest {
                     .withStatus(200)
                     .withHeader("Content-Type", "application/json")
                     .withBody(jsonMetadata)));
-  }
-
-  private byte[] secureBundle() throws IOException, URISyntaxException {
-    return Files.readAllBytes(path(BUNDLE_PATH));
   }
 
   private String jsonMetadata() throws IOException, URISyntaxException {
