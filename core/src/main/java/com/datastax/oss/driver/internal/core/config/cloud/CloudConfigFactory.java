@@ -43,7 +43,6 @@ import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -61,8 +60,11 @@ import org.slf4j.LoggerFactory;
 public class CloudConfigFactory {
   private static final Logger LOG = LoggerFactory.getLogger(CloudConfigFactory.class);
 
-  private static final List<String> ALLOWED_BUNDLE_URL_SCHEMES =
-      Collections.unmodifiableList(Arrays.asList("https", "file", "jar"));
+  private enum BundleUrlScheme {
+    HTTPS,
+    FILE,
+    JAR
+  }
 
   /**
    * Creates a {@link CloudConfig} with information fetched from the specified Cloud configuration
@@ -99,11 +101,16 @@ public class CloudConfigFactory {
    */
   public static void checkBundleUrl(@NonNull URL cloudConfigUrl) {
     Objects.requireNonNull(cloudConfigUrl, "cloudConfigUrl cannot be null");
-    String scheme = cloudConfigUrl.getProtocol().toLowerCase(Locale.ROOT);
+    BundleUrlScheme scheme;
+    try {
+      scheme = BundleUrlScheme.valueOf(cloudConfigUrl.getProtocol().toUpperCase(Locale.ROOT));
+    } catch (IllegalArgumentException e) {
+      throw unsupportedBundleUrlScheme(cloudConfigUrl.getProtocol().toLowerCase(Locale.ROOT));
+    }
     switch (scheme) {
-      case "https":
+      case HTTPS:
         return;
-      case "file":
+      case FILE:
         String host = cloudConfigUrl.getHost();
         if (!host.isEmpty()
             && !host.equalsIgnoreCase("localhost")
@@ -114,7 +121,7 @@ public class CloudConfigFactory {
                   + "encrypted nor authenticated. Use a local path or an https: URL instead.");
         }
         return;
-      case "jar":
+      case JAR:
         // A jar: URL looks like jar:<inner URL>!/<entry>; check the inner URL as well.
         String path = cloudConfigUrl.getPath();
         int separator = path.lastIndexOf("!/");
@@ -124,22 +131,41 @@ public class CloudConfigFactory {
           throw new IllegalArgumentException(
               "Refusing to load the secure connect bundle from a jar: URL that wraps an "
                   + "unsupported or malformed URL. Allowed schemes: "
-                  + ALLOWED_BUNDLE_URL_SCHEMES,
+                  + allowedBundleUrlSchemes(),
               e);
         }
         return;
-      default:
-        // Only the scheme is reported: the rest of the URL might contain credentials or tokens.
-        throw new IllegalArgumentException(
-            String.format(
-                "Unsupported URL scheme '%s' for the secure connect bundle. The bundle holds the "
-                    + "client keystore, the truststore and the address of the cloud metadata "
-                    + "service, so it must not be fetched over a channel that is neither "
-                    + "encrypted nor authenticated: anyone able to tamper with it could "
-                    + "redirect the driver to a rogue server. Allowed schemes: %s. To load a "
-                    + "local file, use a file: URL, a Path or a plain file path.",
-                scheme, ALLOWED_BUNDLE_URL_SCHEMES));
     }
+  }
+
+  /**
+   * Builds the exception thrown when a secure connect bundle location uses a scheme that is not
+   * allowed.
+   *
+   * @param scheme the rejected scheme, in lower case.
+   */
+  public static IllegalArgumentException unsupportedBundleUrlScheme(String scheme) {
+    // Only the scheme is reported: the rest of the URL might contain credentials or tokens.
+    return new IllegalArgumentException(
+        String.format(
+            "Unsupported URL scheme '%s' for the secure connect bundle. The bundle holds the "
+                + "client keystore, the truststore and the address of the cloud metadata "
+                + "service, so it must not be fetched over a channel that is neither "
+                + "encrypted nor authenticated: anyone able to tamper with it could "
+                + "redirect the driver to a rogue server. Allowed schemes: %s. To load a "
+                + "local file, use a file: URL, a Path or a plain file path.",
+            scheme, allowedBundleUrlSchemes()));
+  }
+
+  private static String allowedBundleUrlSchemes() {
+    StringBuilder result = new StringBuilder("[");
+    for (BundleUrlScheme scheme : BundleUrlScheme.values()) {
+      if (result.length() > 1) {
+        result.append(", ");
+      }
+      result.append(scheme.name().toLowerCase(Locale.ROOT));
+    }
+    return result.append("]").toString();
   }
 
   /**
