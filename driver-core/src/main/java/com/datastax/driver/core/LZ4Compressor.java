@@ -49,13 +49,13 @@ class LZ4Compressor extends FrameCompressor {
 
   private static final int INTEGER_BYTES = 4;
   private final net.jpountz.lz4.LZ4Compressor compressor;
-  private final net.jpountz.lz4.LZ4FastDecompressor decompressor;
+  private final net.jpountz.lz4.LZ4SafeDecompressor decompressor;
 
   private LZ4Compressor() {
     final LZ4Factory lz4Factory = LZ4Factory.fastestInstance();
     logger.info("Using {}", lz4Factory.toString());
     compressor = lz4Factory.fastCompressor();
-    decompressor = lz4Factory.fastDecompressor();
+    decompressor = lz4Factory.safeDecompressor();
   }
 
   @Override
@@ -174,8 +174,10 @@ class LZ4Compressor extends FrameCompressor {
     ByteBuf output = input.alloc().directBuffer(uncompressedLength);
     try {
       ByteBuffer out = outputNioBuffer(output);
-      int read = decompressor.decompress(in, in.position(), out, out.position(), out.remaining());
-      if (read != readable) throw new IOException("Compressed lengths mismatch");
+      int written =
+          decompressor.decompress(
+              in, in.position(), readable, out, out.position(), uncompressedLength);
+      if (written != uncompressedLength) throw new IOException("Uncompressed lengths mismatch");
 
       // Set the writer index so the amount of written bytes is reflected
       output.writerIndex(output.writerIndex() + uncompressedLength);
@@ -202,8 +204,8 @@ class LZ4Compressor extends FrameCompressor {
     try {
       int offset = output.arrayOffset() + output.writerIndex();
       byte out[] = output.array();
-      int read = decompressor.decompress(in, inOffset, out, offset, uncompressedLength);
-      if (read != len) throw new IOException("Compressed lengths mismatch");
+      int written = decompressor.decompress(in, inOffset, len, out, offset, uncompressedLength);
+      if (written != uncompressedLength) throw new IOException("Uncompressed lengths mismatch");
 
       // Set the writer index so the amount of written bytes is reflected
       output.writerIndex(output.writerIndex() + uncompressedLength);
