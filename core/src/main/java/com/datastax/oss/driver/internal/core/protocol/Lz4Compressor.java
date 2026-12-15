@@ -27,7 +27,7 @@ import java.nio.ByteBuffer;
 import net.jcip.annotations.ThreadSafe;
 import net.jpountz.lz4.LZ4Compressor;
 import net.jpountz.lz4.LZ4Factory;
-import net.jpountz.lz4.LZ4FastDecompressor;
+import net.jpountz.lz4.LZ4SafeDecompressor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -37,7 +37,7 @@ public class Lz4Compressor extends ByteBufCompressor {
   private static final Logger LOG = LoggerFactory.getLogger(Lz4Compressor.class);
 
   private final LZ4Compressor compressor;
-  private final LZ4FastDecompressor decompressor;
+  private final LZ4SafeDecompressor decompressor;
 
   public Lz4Compressor(DriverContext context) {
     this(context.getSessionName());
@@ -49,7 +49,7 @@ public class Lz4Compressor extends ByteBufCompressor {
       LZ4Factory lz4Factory = LZ4Factory.fastestInstance();
       LOG.info("[{}] Using {}", sessionName, lz4Factory.toString());
       this.compressor = lz4Factory.fastCompressor();
-      this.decompressor = lz4Factory.fastDecompressor();
+      this.decompressor = lz4Factory.safeDecompressor();
     } else {
       throw new IllegalStateException(
           "Could not find the LZ4 library on the classpath "
@@ -143,9 +143,11 @@ public class Lz4Compressor extends ByteBufCompressor {
     ByteBuf output = input.alloc().directBuffer(uncompressedLength);
     try {
       ByteBuffer out = outputNioBuffer(output);
-      int read = decompressor.decompress(in, in.position(), out, out.position(), out.remaining());
-      if (read != readable) {
-        throw new IllegalArgumentException("Compressed lengths mismatch");
+      int written =
+          decompressor.decompress(
+              in, in.position(), readable, out, out.position(), uncompressedLength);
+      if (written != uncompressedLength) {
+        throw new IllegalArgumentException("Uncompressed lengths mismatch");
       }
 
       // Set the writer index so the amount of written bytes is reflected
@@ -173,9 +175,9 @@ public class Lz4Compressor extends ByteBufCompressor {
     try {
       int offset = output.arrayOffset() + output.writerIndex();
       byte[] out = output.array();
-      int read = decompressor.decompress(in, inOffset, out, offset, uncompressedLength);
-      if (read != len) {
-        throw new IllegalArgumentException("Compressed lengths mismatch");
+      int written = decompressor.decompress(in, inOffset, len, out, offset, uncompressedLength);
+      if (written != uncompressedLength) {
+        throw new IllegalArgumentException("Uncompressed lengths mismatch");
       }
 
       // Set the writer index so the amount of written bytes is reflected
