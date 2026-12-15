@@ -186,12 +186,8 @@ public class PreparedStatementCancellationIT {
     assertThat(cf2.join()).isEqualTo(stmt);
   }
 
-  // A holdover from work done on JAVA-3055.  This probably isn't _desired_ behaviour but this test
-  // documents the fact that the current driver impl will behave in this way.  We should probably
-  // consider changing this in a future release, although it's worthwhile fully considering the
-  // implications of such a change.
   @Test
-  public void will_cache_invalid_cql() throws Exception {
+  public void should_not_cache_invalid_cql() throws Exception {
 
     CqlSession session = SessionUtils.newSession(ccmRule, sessionRule.keyspace());
     CqlPrepareAsyncProcessor processor = findProcessor(session);
@@ -211,7 +207,7 @@ public class PreparedStatementCancellationIT {
     } catch (Exception e) {
     }
 
-    assertThat(cache.size()).isEqualTo(1);
+    assertThat(cache.size()).isEqualTo(0);
   }
 
   @Test
