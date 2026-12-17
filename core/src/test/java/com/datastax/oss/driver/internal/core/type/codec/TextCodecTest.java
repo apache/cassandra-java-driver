@@ -19,8 +19,11 @@ package com.datastax.oss.driver.internal.core.type.codec;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.datastax.oss.driver.api.core.ProtocolVersion;
 import com.datastax.oss.driver.api.core.type.codec.TypeCodecs;
 import com.datastax.oss.driver.api.core.type.reflect.GenericType;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import org.junit.Test;
 
 public class TextCodecTest extends CodecTestBase<String> {
@@ -41,6 +44,43 @@ public class TextCodecTest extends CodecTestBase<String> {
     assertThat(decode("0x68656c6c6f")).isEqualTo("hello");
     assertThat(decode("0x")).isEmpty();
     assertThat(decode(null)).isNull();
+  }
+
+  @Test
+  public void should_decode_non_ascii() {
+    assertThat(decode("0x68c3a96c6c6f")).isEqualTo("h\u00e9llo");
+    assertThat(decode("0xf09f9880")).isEqualTo("\ud83d\ude00");
+  }
+
+  @Test
+  public void should_decode_replacement_character() {
+    assertThat(decode("0x61efbfbd62")).isEqualTo("a\ufffdb");
+  }
+
+  @Test(expected = IllegalArgumentException.class)
+  public void should_fail_to_decode_invalid_utf8() {
+    decode("0x68c36c6c6f");
+  }
+
+  @Test
+  public void should_decode_part_of_a_larger_array() {
+    byte[] array = "xxhelloyy".getBytes(StandardCharsets.UTF_8);
+    ByteBuffer bytes = ByteBuffer.wrap(array, 1, 7).slice();
+    bytes.position(1);
+    bytes.limit(6);
+
+    assertThat(codec.decode(bytes, ProtocolVersion.DEFAULT)).isEqualTo("hello");
+    assertThat(bytes.position()).isEqualTo(1);
+    assertThat(bytes.limit()).isEqualTo(6);
+  }
+
+  @Test
+  public void should_decode_direct_buffer() {
+    ByteBuffer bytes = ByteBuffer.allocateDirect(5);
+    bytes.put("hello".getBytes(StandardCharsets.UTF_8));
+    bytes.flip();
+
+    assertThat(codec.decode(bytes, ProtocolVersion.DEFAULT)).isEqualTo("hello");
   }
 
   @Test
