@@ -22,6 +22,7 @@ import com.datastax.oss.driver.api.core.type.DataType;
 import com.datastax.oss.driver.api.core.type.codec.TypeCodec;
 import com.datastax.oss.driver.api.core.type.reflect.GenericType;
 import com.datastax.oss.driver.internal.core.util.Strings;
+import com.datastax.oss.driver.shaded.guava.common.base.Utf8;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import io.netty.util.concurrent.FastThreadLocal;
@@ -32,6 +33,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CharsetEncoder;
 import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import net.jcip.annotations.ThreadSafe;
 
 @ThreadSafe
@@ -42,12 +44,14 @@ public class StringCodec implements TypeCodec<String> {
 
   private final DataType cqlType;
   private final Charset charset;
+  private final boolean isUtf8;
   private final FastThreadLocal<CharsetEncoder> charsetEncoder;
   private final FastThreadLocal<CharsetDecoder> charsetDecoder;
 
   public StringCodec(@NonNull DataType cqlType, @NonNull Charset charset) {
     this.cqlType = cqlType;
     this.charset = charset;
+    this.isUtf8 = charset.equals(StandardCharsets.UTF_8);
     charsetEncoder =
         new FastThreadLocal<CharsetEncoder>() {
           @Override
@@ -116,12 +120,15 @@ public class StringCodec implements TypeCodec<String> {
       if (bytes.hasArray()) {
         // Fast path: the String constructor is much cheaper than a CharsetDecoder (no thread-local
         // lookup, no buffer duplicate, no intermediate CharBuffer). But it replaces invalid input
-        // with U+FFFD instead of failing: fall back to the strict decoder when the result contains
-        // it, so that invalid input is still rejected.
-        String result =
-            new String(
-                bytes.array(), bytes.arrayOffset() + bytes.position(), bytes.remaining(), charset);
-        if (result.indexOf(REPLACEMENT_CHARACTER) < 0) {
+        // with U+FFFD instead of failing: when the result contains it, keep it only if the input is
+        // well-formed UTF-8 (a legitimate U+FFFD), otherwise fall back to the strict decoder, so
+        // that invalid input is still rejected.
+        byte[] array = bytes.array();
+        int offset = bytes.arrayOffset() + bytes.position();
+        int length = bytes.remaining();
+        String result = new String(array, offset, length, charset);
+        if (result.indexOf(REPLACEMENT_CHARACTER) < 0
+            || (isUtf8 && Utf8.isWellFormed(array, offset, length))) {
           return result;
         }
       }
